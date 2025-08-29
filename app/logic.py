@@ -21,9 +21,7 @@ def clean_temperature(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_season(month: int) -> str:
-    """
-    Return season name given a month (Northern Hemisphere).
-    """
+    """Return season name (Northern Hemisphere)."""
     if month in [12, 1, 2]:
         return "Winter"
     elif month in [3, 4, 5]:
@@ -35,9 +33,7 @@ def get_season(month: int) -> str:
 
 
 def process_datetime(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Parse DATE column and extract useful time fields.
-    """
+    """Parse DATE column and extract time fields."""
     df["DATE"] = pd.to_datetime(df["DATE"], errors="coerce")
     df["Hour"] = df["DATE"].dt.hour
     df["Year"] = df["DATE"].dt.year
@@ -47,25 +43,38 @@ def process_datetime(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def classify_hours(df: pd.DataFrame) -> pd.DataFrame:
+def classify_hours(df: pd.DataFrame, mode: str, occ_start: int, occ_end: int) -> pd.DataFrame:
     """
-    Label hours as Heating vs Cooling based on TEMP_F.
-    Only keep occupied hours: 6 AM - 6 PM.
+    Label runtime hours based on user inputs.
+    - mode: "Heating" or "Cooling"
+    - occ_start, occ_end: operating hours window
     """
-    df = df[(df["Hour"] >= 6) & (df["Hour"] < 18)].copy()
-    df["Mode"] = np.where(df["TEMP_F"] < 50, "Heating", "Cooling")
+    if occ_start < occ_end:
+        df = df[(df["Hour"] >= occ_start) & (df["Hour"] < occ_end)].copy()
+    else:
+        # Wrap-around case (e.g., 6PM–6AM)
+        df = df[(df["Hour"] >= occ_start) | (df["Hour"] < occ_end)].copy()
+
+    if mode == "Heating":
+        df["Mode"] = np.where(df["TEMP_F"] < 50, "Heating", "Idle")
+    else:  # Cooling
+        df["Mode"] = np.where(df["TEMP_F"] >= 50, "Cooling", "Idle")
+
     return df
 
 
 def aggregate_hours(df: pd.DataFrame) -> dict:
     """
-    Aggregate heating vs cooling hours by day, month, year, season.
-    Returns dict of DataFrames.
+    Aggregate runtime hours by day, month, year, season.
+    Ensure we count unique hours, not duplicate reports.
     """
-    daily = df.groupby(["Day", "Mode"]).size().unstack(fill_value=0)
-    monthly = df.groupby(["Year", "Month", "Mode"]).size().unstack(fill_value=0)
-    annual = df.groupby(["Year", "Mode"]).size().unstack(fill_value=0)
-    seasonal = df.groupby(["Year", "Season", "Mode"]).size().unstack(fill_value=0)
+    # Drop duplicates so we only count each Day+Hour+Mode once
+    df_unique = df.drop_duplicates(subset=["Day", "Hour", "Mode"])
+
+    daily = df_unique.groupby(["Day", "Mode"]).size().unstack(fill_value=0)
+    monthly = df_unique.groupby(["Year", "Month", "Mode"]).size().unstack(fill_value=0)
+    annual = df_unique.groupby(["Year", "Mode"]).size().unstack(fill_value=0)
+    seasonal = df_unique.groupby(["Year", "Season", "Mode"]).size().unstack(fill_value=0)
 
     return {
         "daily": daily,
@@ -75,16 +84,20 @@ def aggregate_hours(df: pd.DataFrame) -> dict:
     }
 
 
-def process_pipeline(df: pd.DataFrame) -> dict:
+def process_pipeline(df: pd.DataFrame, mode: str, occ_start: int, occ_end: int) -> dict:
     """
     Full pipeline:
     1. Clean temperature
     2. Parse datetime
-    3. Classify hours
-    4. Aggregate results
+    3. Classify runtime hours (with user params)
+    4. Aggregate results (unique hours only)
     """
     df = clean_temperature(df)
     df = process_datetime(df)
-    df = classify_hours(df)
-    results = aggregate_hours(df)
+    df = classify_hours(df, mode, occ_start, occ_end)
+
+    # Count only runtime (exclude Idle)
+    runtime = df[df["Mode"] != "Idle"]
+
+    results = aggregate_hours(runtime)
     return results
